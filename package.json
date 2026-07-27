@@ -1,0 +1,12 @@
+{
+  "name": "quokkadoc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI with a smile. Fully client-side vector search.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "python3 -m http.server 8787",
+    "serve": "python3 -m http.server 8787"
+  }
+}
