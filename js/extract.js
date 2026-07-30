@@ -4,8 +4,10 @@
 
 import { chunkPages, chunkText } from "./chunk.js";
 
-const PDF_JS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
-const PDF_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+const PDF_JS_URL =
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
+const PDF_WORKER_URL =
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 
 /** @type {typeof import("pdfjs-dist") | null} */
 let pdfjs = null;
@@ -71,7 +73,7 @@ export function isSupportedFile(file) {
 
 /**
  * @param {File} file
- * @returns {Promise<{ text: string, page: number | null, index: number }[]>}
+ * @returns {Promise<{ text: string, embedText: string, page: number | null, index: number }[]>}
  */
 export async function extractAndChunk(file) {
   const name = file.name.toLowerCase();
@@ -80,7 +82,9 @@ export async function extractAndChunk(file) {
   if (isPdf) {
     const pages = await extractPdfPages(file);
     if (!pages.length) {
-      throw new Error("No extractable text found in this PDF (it may be scanned/image-only).");
+      throw new Error(
+        "No extractable text found in this PDF (it may be scanned/image-only).",
+      );
     }
     return chunkPages(pages);
   }
@@ -91,7 +95,8 @@ export async function extractAndChunk(file) {
   }
 
   return chunkText(text).map((piece, index) => ({
-    text: piece,
+    text: piece.text,
+    embedText: piece.embedText,
     page: null,
     index,
   }));

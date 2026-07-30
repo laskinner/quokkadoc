@@ -36,80 +36,196 @@
             </header>
 
             <main class="layout">
-                <!-- Left: full-height library / file manager -->
+                <!-- Left: Library / Marked sidebar -->
                 <aside
                     class="panel library-panel"
-                    aria-labelledby="upload-heading"
+                    aria-labelledby="sidebar-heading"
                 >
                     <div class="panel-head">
-                        <h2 id="upload-heading">Library</h2>
-                        <p class="muted small">
+                        <div
+                            class="view-pills"
+                            role="tablist"
+                            aria-label="Sidebar view"
+                        >
+                            <button
+                                type="button"
+                                class="view-pill active"
+                                role="tab"
+                                id="tab-library"
+                                aria-selected="true"
+                                aria-controls="library-view"
+                                data-sidebar-view="library"
+                            >
+                                Library
+                            </button>
+                            <button
+                                type="button"
+                                class="view-pill"
+                                role="tab"
+                                id="tab-marked"
+                                aria-selected="false"
+                                aria-controls="marked-view"
+                                data-sidebar-view="marked"
+                            >
+                                Marked
+                            </button>
+                        </div>
+                        <p class="muted small" id="sidebar-heading">
                             Upload, then search by meaning. Files stay on this
                             device.
                         </p>
                     </div>
 
-                    <label class="dropzone" id="dropzone" for="file-input">
-                        <input
-                            id="file-input"
-                            type="file"
-                            accept=".pdf,.txt,.md,.markdown,text/plain,application/pdf"
-                            multiple
-                            hidden
-                        />
-                        <div class="dropzone-inner">
-                            <strong>Click to upload</strong>
-                            <span>or drop files here</span>
-                            <span class="muted small">PDF · TXT · MD</span>
-                        </div>
-                    </label>
-
+                    <!-- Library: upload + files -->
                     <div
-                        class="status"
-                        id="status"
-                        role="status"
-                        aria-live="polite"
-                    ></div>
-                    <div
-                        class="progress hidden"
-                        id="progress"
-                        aria-hidden="true"
+                        class="sidebar-view"
+                        id="library-view"
+                        role="tabpanel"
+                        aria-labelledby="tab-library"
                     >
-                        <div class="progress-bar" id="progress-bar"></div>
-                    </div>
-
-                    <ul
-                        class="file-list"
-                        id="file-list"
-                        aria-label="Uploaded files"
-                    ></ul>
-
-                    <div class="row actions">
-                        <button
-                            type="button"
-                            class="btn ghost"
-                            id="clear-all"
-                            disabled
-                        >
-                            Clear
-                        </button>
-                        <button
-                            type="button"
-                            class="btn ghost"
-                            id="export-btn"
-                            disabled
-                        >
-                            Export
-                        </button>
-                        <label class="btn ghost" for="import-input">
-                            Import
+                        <label class="dropzone" id="dropzone" for="file-input">
                             <input
-                                id="import-input"
+                                id="file-input"
                                 type="file"
-                                accept="application/json,.json"
+                                accept=".pdf,.txt,.md,.markdown,text/plain,application/pdf"
+                                multiple
                                 hidden
                             />
+                            <div class="dropzone-inner">
+                                <strong>Click to upload</strong>
+                                <span>or drop files here</span>
+                                <span class="muted small">PDF · TXT · MD</span>
+                            </div>
                         </label>
+
+                        <div
+                            class="status"
+                            id="status"
+                            role="status"
+                            aria-live="polite"
+                        ></div>
+                        <div
+                            class="progress hidden"
+                            id="progress"
+                            aria-hidden="true"
+                        >
+                            <div class="progress-bar" id="progress-bar"></div>
+                        </div>
+
+                        <ul
+                            class="file-list"
+                            id="file-list"
+                            aria-label="Uploaded files"
+                        ></ul>
+
+                        <div class="row actions">
+                            <button
+                                type="button"
+                                class="btn ghost"
+                                id="clear-all"
+                                disabled
+                            >
+                                Clear
+                            </button>
+                            <button
+                                type="button"
+                                class="btn ghost"
+                                id="export-btn"
+                                disabled
+                            >
+                                Export
+                            </button>
+                            <label class="btn ghost" for="import-input">
+                                Import
+                                <input
+                                    id="import-input"
+                                    type="file"
+                                    accept="application/json,.json"
+                                    hidden
+                                />
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Marked: post-it page markers -->
+                    <div
+                        class="sidebar-view hidden"
+                        id="marked-view"
+                        role="tabpanel"
+                        aria-labelledby="tab-marked"
+                        hidden
+                    >
+                        <div
+                            class="color-tabs"
+                            id="color-tabs"
+                            role="group"
+                            aria-label="Filter by marker color"
+                        >
+                            <button
+                                type="button"
+                                class="color-tab active"
+                                data-color="blue"
+                                title="Blue markers"
+                                aria-pressed="true"
+                            >
+                                <span
+                                    class="color-tab-flag"
+                                    aria-hidden="true"
+                                ></span>
+                                <span class="sr-only">Blue</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="color-tab active"
+                                data-color="green"
+                                title="Green markers"
+                                aria-pressed="true"
+                            >
+                                <span
+                                    class="color-tab-flag"
+                                    aria-hidden="true"
+                                ></span>
+                                <span class="sr-only">Green</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="color-tab active"
+                                data-color="yellow"
+                                title="Yellow markers"
+                                aria-pressed="true"
+                            >
+                                <span
+                                    class="color-tab-flag"
+                                    aria-hidden="true"
+                                ></span>
+                                <span class="sr-only">Yellow</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="color-tab active"
+                                data-color="orange"
+                                title="Orange markers"
+                                aria-pressed="true"
+                            >
+                                <span
+                                    class="color-tab-flag"
+                                    aria-hidden="true"
+                                ></span>
+                                <span class="sr-only">Orange</span>
+                            </button>
+                        </div>
+                        <p class="muted small marked-hint">
+                            Hover a chunk → mark it like a Post-it page flag.
+                            Click a mark again to remove.
+                        </p>
+                        <ul
+                            class="marked-list"
+                            id="marked-list"
+                            aria-label="Marked chunks"
+                        ></ul>
+                        <p class="empty muted small" id="marked-empty">
+                            No marked chunks yet.
+                        </p>
                     </div>
                 </aside>
 
@@ -225,6 +341,6 @@
             </footer>
         </div>
 
-        <script type="module" src="js/app.js"></script>
+        <script type="module" src="js/app.js?v=20260730e"></script>
     </body>
 </html>

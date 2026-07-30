@@ -1,0 +1,5 @@
+# Cloudflare Pages — static site (no Functions).
+# compatibility_date must not be newer than the installed workerd binary supports.
+name = "quokkadoc"
+compatibility_date = "2026-07-29"
+pages_build_output_dir = "."

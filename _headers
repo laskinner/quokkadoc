@@ -8,10 +8,11 @@
   Cache-Control: public, max-age=31536000, immutable
 
 /js/*
-  Cache-Control: public, max-age=3600
+  Cache-Control: no-cache
 
 /css/*
   Cache-Control: public, max-age=3600
 
+# Workers + their imports must not stick on an old embed.worker.js during deploys.
 /workers/*
-  Cache-Control: public, max-age=3600
+  Cache-Control: no-cache

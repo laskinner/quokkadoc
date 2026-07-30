@@ -6,12 +6,15 @@
 import {
   clearAll,
   deleteFile,
+  deleteMark,
   exportLibrary,
   importLibrary,
   listAllChunks,
   listFiles,
+  listMarks,
   requestPersistentStorage,
   saveFileWithChunks,
+  saveMark,
 } from "./storage.js";
 import { extractAndChunk, isSupportedFile } from "./extract.js";
 import { hybridSearch } from "./search.js";
@@ -20,6 +23,9 @@ import { EmbedClient } from "./embed-client.js";
 
 /** Neighbors shown around a hit in the results list. */
 const RESULT_CONTEXT_RADIUS = 2;
+
+/** @type {import("./storage.js").MarkColor[]} */
+const MARK_COLORS = ["blue", "green", "yellow", "orange"];
 
 const embedder = new EmbedClient();
 
@@ -46,6 +52,13 @@ const els = {
   docMeta: document.getElementById("doc-meta"),
   chunkSelector: document.getElementById("chunk-selector"),
   docReader: document.getElementById("doc-reader"),
+  libraryView: document.getElementById("library-view"),
+  markedView: document.getElementById("marked-view"),
+  markedList: document.getElementById("marked-list"),
+  markedEmpty: document.getElementById("marked-empty"),
+  colorTabs: document.getElementById("color-tabs"),
+  sidebarHeading: document.getElementById("sidebar-heading"),
+  viewPills: document.querySelectorAll("[data-sidebar-view]"),
 };
 
 /** @type {import("./storage.js").StoredFile[]} */
@@ -54,10 +67,26 @@ let files = [];
 let chunks = [];
 /** @type {import("./search.js").SearchHit[]} */
 let lastHits = [];
+/** @type {Map<string, import("./storage.js").StoredMark>} chunkId → mark */
+let marksByChunk = new Map();
 let busy = false;
 
 /** @type {{ fileId: string, focusChunkId: string | null, hitChunkIds: Set<string> } | null} */
 let openDoc = null;
+
+/** @type {"library" | "marked"} */
+let sidebarView = "library";
+
+/** Active color filters on the Marked list (all on by default). */
+/** @type {Set<import("./storage.js").MarkColor>} */
+let activeMarkColors = new Set(MARK_COLORS);
+
+/** Chunk id whose color picker is open, if any. */
+/** @type {string | null} */
+let openMarkPickerId = null;
+
+/** Prevent re-entrant paint loops between showResultsView ↔ renderFiles. */
+let paintingFiles = false;
 
 function setStatus(message, kind = "") {
   els.status.textContent = message;
@@ -100,13 +129,24 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function showResultsView() {
+/**
+ * Switch UI back to the search-results panel.
+ * Does NOT call renderFiles by default — paint the list separately to avoid
+ * mutual recursion if renderFiles ever needs to leave the document view.
+ * @param {{ repaint?: boolean }} [opts]
+ */
+function showResultsView(opts = {}) {
+  const repaint = opts.repaint !== false;
   openDoc = null;
-  els.documentView.hidden = true;
-  els.documentView.classList.add("hidden");
-  els.resultsView.hidden = false;
-  els.resultsView.classList.remove("hidden");
-  renderFiles();
+  if (els.documentView) {
+    els.documentView.hidden = true;
+    els.documentView.classList.add("hidden");
+  }
+  if (els.resultsView) {
+    els.resultsView.hidden = false;
+    els.resultsView.classList.remove("hidden");
+  }
+  if (repaint) renderFiles();
 }
 
 /**
@@ -148,6 +188,33 @@ function openDocumentView(fileId, focusChunkId = null, hitChunkIds = []) {
 }
 
 /**
+ * Post-it page-marker control for a chunk (outline on hover, solid when marked).
+ * @param {string} chunkId
+ */
+function pageMarkHtml(chunkId) {
+  const mark = marksByChunk.get(chunkId);
+  const isMarked = Boolean(mark);
+  const isOpen = openMarkPickerId === chunkId;
+  const colorAttr = mark ? ` data-color="${escapeHtml(mark.color)}"` : "";
+  const classes = `page-mark${isMarked ? " is-marked" : ""}${isOpen ? " is-open" : ""}`;
+  const title = isMarked ? `Remove ${mark.color} mark` : "Mark this passage";
+  const swatches = MARK_COLORS.map(
+    (c) =>
+      `<button type="button" class="page-mark-swatch" data-color="${c}" data-mark-pick="${escapeHtml(chunkId)}" data-mark-color="${c}" title="Mark ${c}" aria-label="Mark ${c}"></button>`,
+  ).join("");
+
+  return `
+    <div class="${classes}"${colorAttr} data-mark-host="${escapeHtml(chunkId)}">
+      <button type="button" class="page-mark-toggle" data-mark-toggle="${escapeHtml(chunkId)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" aria-expanded="${isOpen}">
+        <span class="page-mark-flag" aria-hidden="true"></span>
+      </button>
+      <div class="page-mark-picker" role="group" aria-label="Choose marker color">
+        ${swatches}
+      </div>
+    </div>`;
+}
+
+/**
  * @param {import("./storage.js").StoredChunk[]} fileChunks
  * @param {string | null} activeChunkId
  */
@@ -158,7 +225,8 @@ function renderDocumentReader(fileChunks, activeChunkId) {
     .map((chunk) => {
       const active = chunk.id === activeChunkId ? " active" : "";
       const hit = hitIds.has(chunk.id) ? " is-hit" : "";
-      return `<button type="button" class="chunk-pill${active}${hit}" role="option" aria-selected="${chunk.id === activeChunkId}" data-chunk-id="${escapeHtml(chunk.id)}" title="Chunk ${chunk.index + 1}${chunk.page != null ? ` · page ${chunk.page}` : ""}">${chunk.index + 1}</button>`;
+      const marked = marksByChunk.has(chunk.id) ? " is-marked" : "";
+      return `<button type="button" class="chunk-pill${active}${hit}${marked}" role="option" aria-selected="${chunk.id === activeChunkId}" data-chunk-id="${escapeHtml(chunk.id)}" title="Chunk ${chunk.index + 1}${chunk.page != null ? ` · page ${chunk.page}` : ""}">${chunk.index + 1}</button>`;
     })
     .join("");
 
@@ -168,6 +236,7 @@ function renderDocumentReader(fileChunks, activeChunkId) {
       const page = chunk.page != null ? ` · p.${chunk.page}` : "";
       return `
         <article class="doc-chunk${active}" id="doc-chunk-${escapeHtml(chunk.id)}" data-chunk-id="${escapeHtml(chunk.id)}">
+          ${pageMarkHtml(chunk.id)}
           <span class="chunk-label">Chunk ${chunk.index + 1}${page}</span>
           <p class="chunk-text">${escapeHtml(chunk.text)}</p>
         </article>`;
@@ -203,28 +272,51 @@ function scrollToChunk(chunkId, opts = {}) {
 }
 
 function renderFiles() {
-  els.fileList.innerHTML = files
-    .map((file) => {
-      const active = openDoc?.fileId === file.id ? " active" : "";
-      return `
+  if (paintingFiles) return;
+  paintingFiles = true;
+  try {
+    // Empty library while a document is open: leave the reader without
+    // re-entering via showResultsView (that path used to recurse forever).
+    if (chunks.length === 0 && openDoc) {
+      openDoc = null;
+      if (els.documentView) {
+        els.documentView.hidden = true;
+        els.documentView.classList.add("hidden");
+      }
+      if (els.resultsView) {
+        els.resultsView.hidden = false;
+        els.resultsView.classList.remove("hidden");
+      }
+    }
+
+    if (els.fileList) {
+      els.fileList.innerHTML = files
+        .map((file) => {
+          const active = openDoc?.fileId === file.id ? " active" : "";
+          return `
       <li class="file-item${active}" data-id="${escapeHtml(file.id)}" data-open-file="${escapeHtml(file.id)}" tabindex="0" role="button" title="Open document">
         <div class="name">${escapeHtml(file.name)}</div>
         <button type="button" class="remove" data-remove="${escapeHtml(file.id)}" aria-label="Remove ${escapeHtml(file.name)}">Remove</button>
         <div class="meta">${file.chunkCount} chunks · ${formatBytes(file.size)} · ${new Date(file.createdAt).toLocaleString()}</div>
       </li>`;
-    })
-    .join("");
+        })
+        .join("");
+    }
 
-  els.clearAll.disabled = busy || files.length === 0;
-  els.exportBtn.disabled = busy || files.length === 0;
-  els.searchBtn.disabled = busy || chunks.length === 0;
-  els.searchInput.disabled = busy || chunks.length === 0;
+    if (els.clearAll) els.clearAll.disabled = busy || files.length === 0;
+    if (els.exportBtn) els.exportBtn.disabled = busy || files.length === 0;
+    if (els.searchBtn) els.searchBtn.disabled = busy || chunks.length === 0;
+    if (els.searchInput) els.searchInput.disabled = busy || chunks.length === 0;
 
-  if (chunks.length === 0) {
-    lastHits = [];
-    els.results.innerHTML = "";
-    els.resultsEmpty.textContent = "Upload something, then search.";
-    showResultsView();
+    if (chunks.length === 0) {
+      lastHits = [];
+      if (els.results) els.results.innerHTML = "";
+      if (els.resultsEmpty) {
+        els.resultsEmpty.textContent = "Upload something, then search.";
+      }
+    }
+  } finally {
+    paintingFiles = false;
   }
 }
 
@@ -266,11 +358,197 @@ function renderContextPreview(hit) {
       const page = chunk.page != null ? ` · p.${chunk.page}` : "";
       const cls = isMatch ? "context-chunk is-match" : "context-chunk";
       return `
-        <p class="${cls}" data-open-chunk="${escapeHtml(chunk.id)}" data-file-id="${escapeHtml(hit.fileId)}" title="Open in document">
-          <span class="chunk-label">${isMatch ? "Match · " : ""}Chunk ${chunk.index + 1}${page}</span>${escapeHtml(chunk.text)}
-        </p>`;
+        <div class="${cls}" data-open-chunk="${escapeHtml(chunk.id)}" data-file-id="${escapeHtml(hit.fileId)}" title="Open in document">
+          ${pageMarkHtml(chunk.id)}
+          <span class="chunk-label">${isMatch ? "Match · " : ""}Chunk ${chunk.index + 1}${page}</span>
+          <span class="chunk-text">${escapeHtml(chunk.text)}</span>
+        </div>`;
     })
     .join("");
+}
+
+/**
+ * @param {"library" | "marked"} view
+ */
+function setSidebarView(view) {
+  sidebarView = view;
+  const isLibrary = view === "library";
+
+  els.viewPills.forEach((btn) => {
+    const active = btn.getAttribute("data-sidebar-view") === view;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+
+  if (els.libraryView) {
+    els.libraryView.hidden = !isLibrary;
+    els.libraryView.classList.toggle("hidden", !isLibrary);
+  }
+  if (els.markedView) {
+    els.markedView.hidden = isLibrary;
+    els.markedView.classList.toggle("hidden", isLibrary);
+  }
+
+  if (els.sidebarHeading) {
+    els.sidebarHeading.textContent = isLibrary
+      ? "Upload, then search by meaning. Files stay on this device."
+      : "Passages you flagged like Post-it page markers — click one to open the full document.";
+  }
+
+  if (!isLibrary) renderMarkedList();
+}
+
+function renderMarkedList() {
+  if (!els.markedList) return;
+
+  const visible = [...marksByChunk.values()]
+    .filter((m) => activeMarkColors.has(m.color))
+    .sort((a, b) => b.createdAt - a.createdAt);
+
+  if (!visible.length) {
+    els.markedList.innerHTML = "";
+    if (els.markedEmpty) {
+      els.markedEmpty.hidden = false;
+      els.markedEmpty.classList.remove("hidden");
+      els.markedEmpty.textContent = marksByChunk.size
+        ? "No marks in the selected colors."
+        : "No marked chunks yet.";
+    }
+    return;
+  }
+
+  if (els.markedEmpty) {
+    els.markedEmpty.hidden = true;
+    els.markedEmpty.classList.add("hidden");
+  }
+
+  els.markedList.innerHTML = visible
+    .map((mark) => {
+      const page = mark.page != null ? ` · p.${mark.page}` : "";
+      const snippet =
+        mark.text.length > 180 ? `${mark.text.slice(0, 180)}…` : mark.text;
+      return `
+        <li>
+          <button type="button" class="marked-item" data-color="${escapeHtml(mark.color)}" data-open-mark-file="${escapeHtml(mark.fileId)}" data-open-mark-chunk="${escapeHtml(mark.chunkId)}" title="Open in document">
+            <span class="mark-flag" aria-hidden="true"></span>
+            <span class="mark-source">${escapeHtml(mark.fileName)}</span>
+            <span class="mark-meta">Chunk ${mark.index + 1}${page}</span>
+            <p class="mark-snippet">${escapeHtml(snippet)}</p>
+          </button>
+        </li>`;
+    })
+    .join("");
+}
+
+/**
+ * Refresh mark controls in the live DOM without a full re-render when possible.
+ * Falls back to re-rendering open doc / results when needed.
+ */
+function refreshMarkUi() {
+  renderMarkedList();
+
+  // Update all mark hosts currently in the DOM.
+  document.querySelectorAll("[data-mark-host]").forEach((host) => {
+    if (!(host instanceof HTMLElement)) return;
+    const chunkId = host.getAttribute("data-mark-host");
+    if (!chunkId) return;
+    const mark = marksByChunk.get(chunkId);
+    host.classList.toggle("is-marked", Boolean(mark));
+    host.classList.toggle("is-open", openMarkPickerId === chunkId);
+    if (mark) host.setAttribute("data-color", mark.color);
+    else host.removeAttribute("data-color");
+    const toggle = host.querySelector("[data-mark-toggle]");
+    if (toggle instanceof HTMLElement) {
+      const title = mark ? `Remove ${mark.color} mark` : "Mark this passage";
+      toggle.setAttribute("title", title);
+      toggle.setAttribute("aria-label", title);
+      toggle.setAttribute(
+        "aria-expanded",
+        String(openMarkPickerId === chunkId),
+      );
+    }
+  });
+
+  // Chunk pills in the reader
+  if (els.chunkSelector) {
+    els.chunkSelector.querySelectorAll(".chunk-pill").forEach((btn) => {
+      const id = btn.getAttribute("data-chunk-id");
+      btn.classList.toggle("is-marked", Boolean(id && marksByChunk.has(id)));
+    });
+  }
+}
+
+/**
+ * @param {string} chunkId
+ * @param {import("./storage.js").MarkColor} color
+ */
+async function applyMark(chunkId, color) {
+  const chunk = chunks.find((c) => c.id === chunkId);
+  if (!chunk) return;
+
+  /** @type {import("./storage.js").StoredMark} */
+  const mark = {
+    chunkId: chunk.id,
+    fileId: chunk.fileId,
+    fileName: chunk.fileName,
+    index: chunk.index,
+    text: chunk.text,
+    page: chunk.page ?? null,
+    color,
+    createdAt: Date.now(),
+  };
+
+  await saveMark(mark);
+  marksByChunk.set(chunkId, mark);
+  openMarkPickerId = null;
+  refreshMarkUi();
+}
+
+/**
+ * @param {string} chunkId
+ */
+async function removeMarkForChunk(chunkId) {
+  await deleteMark(chunkId);
+  marksByChunk.delete(chunkId);
+  openMarkPickerId = null;
+  refreshMarkUi();
+}
+
+/**
+ * Handle clicks on page-mark controls (toggle picker / remove / pick color).
+ * @param {HTMLElement} target
+ * @returns {Promise<boolean>} true if the event was handled
+ */
+async function handleMarkClick(target) {
+  const swatch = target.closest("[data-mark-pick]");
+  if (swatch instanceof HTMLElement) {
+    const chunkId = swatch.getAttribute("data-mark-pick");
+    const color = /** @type {import("./storage.js").MarkColor | null} */ (
+      swatch.getAttribute("data-mark-color")
+    );
+    if (chunkId && color && MARK_COLORS.includes(color)) {
+      await applyMark(chunkId, color);
+      return true;
+    }
+  }
+
+  const toggle = target.closest("[data-mark-toggle]");
+  if (toggle instanceof HTMLElement) {
+    const chunkId = toggle.getAttribute("data-mark-toggle");
+    if (!chunkId) return true;
+
+    if (marksByChunk.has(chunkId)) {
+      await removeMarkForChunk(chunkId);
+      return true;
+    }
+
+    // Open / close color picker for this chunk only.
+    openMarkPickerId = openMarkPickerId === chunkId ? null : chunkId;
+    refreshMarkUi();
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -278,7 +556,8 @@ function renderContextPreview(hit) {
  */
 function renderResults(hits) {
   lastHits = hits;
-  showResultsView();
+  // repaint:false — we only need the panel switch; list paint is below if needed.
+  showResultsView({ repaint: true });
 
   if (!hits.length) {
     els.results.innerHTML = "";
@@ -321,14 +600,29 @@ function renderResults(hits) {
 }
 
 async function refreshFromDb() {
-  files = await listFiles();
-  chunks = await listAllChunks();
+  const [nextFiles, nextChunks, nextMarks] = await Promise.all([
+    listFiles(),
+    listAllChunks(),
+    listMarks(),
+  ]);
+  files = nextFiles;
+  chunks = nextChunks;
+  marksByChunk = new Map(nextMarks.map((m) => [m.chunkId, m]));
+  // Drop marks whose chunks no longer exist.
+  for (const id of [...marksByChunk.keys()]) {
+    if (!chunks.some((c) => c.id === id)) marksByChunk.delete(id);
+  }
   renderFiles();
+  renderMarkedList();
   if (lastHits.length) {
-    // Re-bind previews after library changes when possible.
     renderResults(
       lastHits.filter((h) => chunks.some((c) => c.id === h.chunkId)),
     );
+  } else if (openDoc) {
+    const fileChunks = chunksForFile(chunks, openDoc.fileId);
+    if (fileChunks.length) {
+      renderDocumentReader(fileChunks, openDoc.focusChunkId);
+    }
   }
 }
 
@@ -361,9 +655,10 @@ async function handleFiles(fileList) {
       setStatus(`Extracting ${file.name}…`);
       const pieces = await extractAndChunk(file);
 
+      // Embed expanded windows (embedText); store/display clean text only.
       setStatus(`Embedding ${file.name} (${pieces.length} chunks)…`);
       const embeddings = await embedder.embedMany(
-        pieces.map((p) => p.text),
+        pieces.map((p) => p.embedText || p.text),
         (done, total) => {
           setProgress(done / total);
           setStatus(`Embedding ${file.name}… ${done}/${total}`);
@@ -385,6 +680,7 @@ async function handleFiles(fileList) {
         fileId,
         fileName: file.name,
         index: piece.index,
+        // Clean non-overlapping text for results, neighbors, and the reader.
         text: piece.text,
         page: piece.page,
         embedding: embeddings[i],
@@ -430,9 +726,25 @@ async function handleSearch(query) {
     });
     els.modelStatus.textContent = `Ready · ${embedder.modelId}`;
 
-    const queryEmbedding = await embedder.embed(q);
+    // Qwen3: query-side Instruct prefix; document chunks were embedded plain.
+    const queryEmbedding = await embedder.embed(q, { isQuery: true });
+    const compatible = chunks.filter(
+      (c) =>
+        c.embedding &&
+        c.embedding.length > 0 &&
+        c.embedding.length === queryEmbedding.length,
+    );
+    const skipped = chunks.length - compatible.length;
+    if (!compatible.length && chunks.length) {
+      setStatus(
+        "Library embeddings don’t match the current model (dimension mismatch). Clear the library and re-upload your documents.",
+        "error",
+      );
+      return;
+    }
+
     // Hybrid: 50% cosine vector + 50% normalized BM25 keyword score.
-    const hits = hybridSearch(queryEmbedding, q, chunks, {
+    const hits = hybridSearch(queryEmbedding, q, compatible, {
       topK: 8,
       minScore: 0.12,
       vectorWeight: 0.5,
@@ -440,10 +752,13 @@ async function handleSearch(query) {
     });
     renderResults(hits);
     const keywordHits = hits.filter((h) => (h.bm25Raw ?? 0) > 0).length;
+    const skipNote = skipped
+      ? ` · skipped ${skipped} old-model chunk${skipped === 1 ? "" : "s"}`
+      : "";
     setStatus(
       hits.length
-        ? `Found ${hits.length} result${hits.length === 1 ? "" : "s"} (${keywordHits} with keyword overlap).`
-        : "No strong matches.",
+        ? `Found ${hits.length} result${hits.length === 1 ? "" : "s"} (${keywordHits} with keyword overlap)${skipNote}.`
+        : `No strong matches.${skipNote}`,
       hits.length ? "ok" : "",
     );
   } catch (err) {
@@ -463,6 +778,63 @@ function hitIdsForFile(fileId) {
 }
 
 function wireEvents() {
+  // Library | Marked pill switcher
+  els.viewPills.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.getAttribute("data-sidebar-view");
+      if (view === "library" || view === "marked") setSidebarView(view);
+    });
+  });
+
+  // Color filter tabs on Marked view (toggle each color)
+  els.colorTabs?.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    const tab = target.closest("[data-color]");
+    if (!(tab instanceof HTMLElement) || !tab.classList.contains("color-tab"))
+      return;
+    const color = /** @type {import("./storage.js").MarkColor | null} */ (
+      tab.getAttribute("data-color")
+    );
+    if (!color || !MARK_COLORS.includes(color)) return;
+
+    if (activeMarkColors.has(color)) {
+      // Don't allow turning off the last color filter (empty always).
+      if (activeMarkColors.size === 1) return;
+      activeMarkColors.delete(color);
+      tab.classList.remove("active");
+      tab.setAttribute("aria-pressed", "false");
+    } else {
+      activeMarkColors.add(color);
+      tab.classList.add("active");
+      tab.setAttribute("aria-pressed", "true");
+    }
+    renderMarkedList();
+  });
+
+  // Marked list → open full document at that chunk
+  els.markedList?.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    const item = target.closest("[data-open-mark-file]");
+    if (!(item instanceof HTMLElement)) return;
+    const fileId = item.getAttribute("data-open-mark-file");
+    const chunkId = item.getAttribute("data-open-mark-chunk");
+    if (fileId) {
+      openDocumentView(fileId, chunkId, hitIdsForFile(fileId));
+    }
+  });
+
+  // Close color picker when clicking outside
+  document.addEventListener("click", (e) => {
+    if (!openMarkPickerId) return;
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest("[data-mark-host]")) return;
+    openMarkPickerId = null;
+    refreshMarkUi();
+  });
+
   els.fileInput.addEventListener("change", () => {
     if (els.fileInput.files?.length) handleFiles(els.fileInput.files);
   });
@@ -528,13 +900,16 @@ function wireEvents() {
 
   els.clearAll.addEventListener("click", async () => {
     if (busy || !files.length) return;
-    if (!confirm("Delete all documents and embeddings from this browser?"))
+    if (
+      !confirm("Delete all documents, embeddings, and marks from this browser?")
+    )
       return;
 
     setBusy(true);
     try {
       await clearAll();
       lastHits = [];
+      marksByChunk = new Map();
       await refreshFromDb();
       els.results.innerHTML = "";
       showResultsView();
@@ -588,10 +963,16 @@ function wireEvents() {
     handleSearch(els.searchInput.value);
   });
 
-  // Results: open document from button or context chunk click
-  els.results.addEventListener("click", (e) => {
+  // Results: marks, open document from button or context chunk click
+  els.results.addEventListener("click", async (e) => {
     const target = e.target;
     if (!(target instanceof HTMLElement)) return;
+
+    if (await handleMarkClick(target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
 
     const openDocBtn = target.closest("[data-open-doc]");
     if (openDocBtn instanceof HTMLElement) {
@@ -622,11 +1003,20 @@ function wireEvents() {
     if (chunkId) scrollToChunk(chunkId, { highlight: true });
   });
 
-  els.docReader.addEventListener("click", (e) => {
+  els.docReader.addEventListener("click", async (e) => {
     const target = e.target;
     if (!(target instanceof HTMLElement)) return;
+
+    if (await handleMarkClick(target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
     const article = target.closest("[data-chunk-id]");
     if (!(article instanceof HTMLElement)) return;
+    // Ignore if they clicked a nested control without data-chunk-id on host only
+    if (target.closest(".page-mark")) return;
     const chunkId = article.getAttribute("data-chunk-id");
     if (chunkId) scrollToChunk(chunkId, { highlight: false });
   });

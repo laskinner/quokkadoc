@@ -4,7 +4,7 @@ QuokkaDoc — AI with a smile.
 
 ## How it works
 
-You upload a document in your browser. The app extracts text, splits it into chunks, and creates vector embeddings using a local model. Search compares the meaning of your query to those chunks using cosine similarity.
+You upload a document in your browser. The app extracts text, splits it into clean chunks, and creates vector embeddings with a local BGE-small model. Search compares the meaning of your query to those chunks using hybrid vector + keyword scoring.
 
 ## Privacy
 
