@@ -9,7 +9,7 @@
 export const DEFAULT_EMBED_MODEL = "Xenova/bge-small-en-v1.5";
 
 /** Bump when the worker script changes so browsers fetch a fresh copy. */
-const WORKER_VERSION = "20260730d";
+const WORKER_VERSION = "20260731a";
 
 export class EmbedClient {
   constructor(modelId = DEFAULT_EMBED_MODEL) {

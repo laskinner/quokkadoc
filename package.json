@@ -1,14 +1,14 @@
 {
   "name": "quokkadoc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "AI with a smile. Fully client-side vector search.",
+  "description": "AI with a smile. Browser document search with an Odin library and Grok sign-in.",
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "start": "python3 -m http.server 8787",
-    "serve": "python3 -m http.server 8787",
-    "dev": "wrangler pages dev .",
-    "deploy": "wrangler pages deploy . --project-name=quokkadoc"
+    "build:engine": "sh odin-bridge/build.sh",
+    "start": "node server.mjs",
+    "serve": "node server.mjs",
+    "dev": "node server.mjs"
   }
 }

@@ -1,6 +1,6 @@
 /**
  * QuokkaDoc — main UI controller.
- * Upload → extract → embed → IndexedDB → search → document context.
+ * Upload → extract → embed in the browser → Odin library → search → chat.
  */
 
 import {
@@ -9,17 +9,18 @@ import {
   deleteMark,
   exportLibrary,
   importLibrary,
+  indexFileWithChunks,
   listAllChunks,
   listFiles,
   listMarks,
-  requestPersistentStorage,
-  saveFileWithChunks,
+  searchChunks,
+  getLibraryStatus,
   saveMark,
 } from "./storage.js";
 import { extractAndChunk, isSupportedFile } from "./extract.js";
-import { hybridSearch } from "./search.js";
 import { chunksForFile, contextWindow } from "./context.js";
 import { EmbedClient } from "./embed-client.js";
+import { bindChat } from "./chat.js";
 
 /** Neighbors shown around a hit in the results list. */
 const RESULT_CONTEXT_RADIUS = 2;
@@ -27,10 +28,10 @@ const RESULT_CONTEXT_RADIUS = 2;
 /** @type {import("./storage.js").MarkColor[]} */
 const MARK_COLORS = ["blue", "green", "yellow", "orange"];
 
-const embedder = new EmbedClient();
-
 const els = {
   fileInput: document.getElementById("file-input"),
+  folderInput: document.getElementById("folder-input"),
+  indexFolderBtn: document.getElementById("index-folder-btn"),
   dropzone: document.getElementById("dropzone"),
   status: document.getElementById("status"),
   progress: document.getElementById("progress"),
@@ -43,6 +44,10 @@ const els = {
   searchInput: document.getElementById("search-input"),
   searchBtn: document.getElementById("search-btn"),
   modelStatus: document.getElementById("model-status"),
+  themeToggle: document.getElementById("theme-toggle"),
+  infoOpenBtn: document.getElementById("info-open-btn"),
+  infoCloseBtn: document.getElementById("info-close-btn"),
+  infoModal: document.getElementById("info-modal"),
   results: document.getElementById("results"),
   resultsEmpty: document.getElementById("results-empty"),
   resultsView: document.getElementById("results-view"),
@@ -69,6 +74,8 @@ let chunks = [];
 let lastHits = [];
 /** @type {Map<string, import("./storage.js").StoredMark>} chunkId → mark */
 let marksByChunk = new Map();
+/** Search hits whose five-chunk passage is folded. */
+const collapsedResults = new Set();
 let busy = false;
 
 /** @type {{ fileId: string, focusChunkId: string | null, hitChunkIds: Set<string> } | null} */
@@ -87,6 +94,60 @@ let openMarkPickerId = null;
 
 /** Prevent re-entrant paint loops between showResultsView ↔ renderFiles. */
 let paintingFiles = false;
+
+const THEME_STORAGE_KEY = "quokkadoc-theme";
+const embedder = new EmbedClient();
+/** @type {{ setLibraryBusy: (next: boolean) => void }} */
+let chat = { setLibraryBusy() {} };
+
+/** @type {"light" | "dark"} */
+let theme = "light";
+
+/**
+ * @returns {"light" | "dark"}
+ */
+function getInitialTheme() {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+/**
+ * @param {"light" | "dark"} nextTheme
+ */
+function applyTheme(nextTheme) {
+  theme = nextTheme;
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem(THEME_STORAGE_KEY, theme);
+
+  const isDark = theme === "dark";
+  if (els.themeToggle) {
+    els.themeToggle.setAttribute("aria-pressed", String(isDark));
+    els.themeToggle.setAttribute(
+      "aria-label",
+      isDark ? "Switch to light mode" : "Switch to dark mode",
+    );
+    els.themeToggle.title = isDark
+      ? "Switch to light mode"
+      : "Switch to dark mode";
+  }
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta instanceof HTMLMetaElement) {
+    themeMeta.content = isDark ? "#0d1424" : "#f3f6fb";
+  }
+}
+
+/**
+ * @param {boolean} open
+ */
+function setInfoModalOpen(open) {
+  if (!els.infoModal) return;
+  els.infoModal.hidden = !open;
+  els.infoModal.classList.toggle("hidden", !open);
+}
 
 function setStatus(message, kind = "") {
   els.status.textContent = message;
@@ -109,10 +170,23 @@ function setProgress(ratio) {
 function setBusy(next) {
   busy = next;
   els.fileInput.disabled = next;
+  if (els.folderInput) els.folderInput.disabled = next;
+  if (els.indexFolderBtn) els.indexFolderBtn.disabled = next;
   els.clearAll.disabled = next || files.length === 0;
   els.exportBtn.disabled = next || files.length === 0;
   els.searchBtn.disabled = next || chunks.length === 0;
   els.searchInput.disabled = next || chunks.length === 0;
+  chat.setLibraryBusy(next);
+}
+
+/**
+ * Prefer preserving subdirectory structure when a folder is selected.
+ * @param {File} file
+ */
+function displayNameForFile(file) {
+  const relativePath =
+    "webkitRelativePath" in file ? file.webkitRelativePath : "";
+  return relativePath ? relativePath : file.name;
 }
 
 function formatBytes(n) {
@@ -358,7 +432,7 @@ function renderContextPreview(hit) {
       const page = chunk.page != null ? ` · p.${chunk.page}` : "";
       const cls = isMatch ? "context-chunk is-match" : "context-chunk";
       return `
-        <div class="${cls}" data-open-chunk="${escapeHtml(chunk.id)}" data-file-id="${escapeHtml(hit.fileId)}" title="Open in document">
+        <div class="${cls}" data-open-chunk="${escapeHtml(chunk.id)}" data-file-id="${escapeHtml(hit.fileId)}">
           ${pageMarkHtml(chunk.id)}
           <span class="chunk-label">${isMatch ? "Match · " : ""}Chunk ${chunk.index + 1}${page}</span>
           <span class="chunk-text">${escapeHtml(chunk.text)}</span>
@@ -484,7 +558,10 @@ function refreshMarkUi() {
  */
 async function applyMark(chunkId, color) {
   const chunk = chunks.find((c) => c.id === chunkId);
-  if (!chunk) return;
+  if (!chunk) {
+    setStatus("That passage is not in the library.", "error");
+    return;
+  }
 
   /** @type {import("./storage.js").StoredMark} */
   const mark = {
@@ -527,7 +604,14 @@ async function handleMarkClick(target) {
       swatch.getAttribute("data-mark-color")
     );
     if (chunkId && color && MARK_COLORS.includes(color)) {
-      await applyMark(chunkId, color);
+      try {
+        await applyMark(chunkId, color);
+      } catch (err) {
+        setStatus(
+          err instanceof Error ? err.message : "Could not save the mark.",
+          "error",
+        );
+      }
       return true;
     }
   }
@@ -538,7 +622,14 @@ async function handleMarkClick(target) {
     if (!chunkId) return true;
 
     if (marksByChunk.has(chunkId)) {
-      await removeMarkForChunk(chunkId);
+      try {
+        await removeMarkForChunk(chunkId);
+      } catch (err) {
+        setStatus(
+          err instanceof Error ? err.message : "Could not remove the mark.",
+          "error",
+        );
+      }
       return true;
     }
 
@@ -551,9 +642,27 @@ async function handleMarkClick(target) {
   return false;
 }
 
-/**
- * @param {import("./search.js").SearchHit[]} hits
- */
+/** @param {HTMLElement} fold */
+function toggleResultFold(fold) {
+  const key = fold.getAttribute("data-fold-result");
+  const row = fold.closest(".result");
+  if (!key || !(row instanceof HTMLElement)) return;
+  const collapsed = !row.classList.contains("is-collapsed");
+  row.classList.toggle("is-collapsed", collapsed);
+  if (collapsed) collapsedResults.add(key);
+  else collapsedResults.delete(key);
+  fold.setAttribute("aria-expanded", String(!collapsed));
+  fold.setAttribute(
+    "aria-label",
+    collapsed ? "Expand passage" : "Collapse passage",
+  );
+}
+
+/** @param {import("./search.js").SearchHit} hit */
+function resultKey(hit) {
+  return `${hit.fileId}:${hit.chunkId}`;
+}
+
 function renderResults(hits) {
   lastHits = hits;
   // repaint:false — we only need the panel switch; list paint is below if needed.
@@ -574,11 +683,20 @@ function renderResults(hits) {
       const keywordPct = ((hit.keywordScore ?? 0) * 100).toFixed(0);
       const keywordNote =
         (hit.bm25Raw ?? 0) > 0 ? ` · keyword hit` : ` · semantic only`;
+      const key = resultKey(hit);
+      const collapsed = collapsedResults.has(key);
+      const snippet = hit.text.replace(/\s+/g, " ").trim();
+      const short =
+        snippet.length > 160 ? `${snippet.slice(0, 160)}…` : snippet;
       return `
-      <li class="result" data-hit-index="${i}">
+      <li class="result${collapsed ? " is-collapsed" : ""}" data-hit-index="${i}" data-result-key="${escapeHtml(key)}">
         <div class="result-head">
+          <button type="button" class="chunk-fold" data-fold-result="${escapeHtml(key)}" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${collapsed ? "Expand passage" : "Collapse passage"}">
+            <span class="chunk-fold-icon" aria-hidden="true"></span>
+          </button>
           <div class="result-source">${escapeHtml(hit.fileName)}</div>
           <div class="result-score" title="0.5 × vector + 0.5 × BM25">${(hit.score * 100).toFixed(1)}% hybrid</div>
+          <p class="result-snippet">${escapeHtml(short)}</p>
           <div class="result-actions">
             <button type="button" class="btn ghost small" data-open-doc="${escapeHtml(hit.fileId)}" data-focus-chunk="${escapeHtml(hit.chunkId)}">
               View in document
@@ -629,73 +747,68 @@ async function refreshFromDb() {
 /**
  * @param {FileList | File[]} fileList
  */
-async function handleFiles(fileList) {
-  const selected = [...fileList].filter(isSupportedFile);
+async function handleFiles(fileList, sourceLabel = "selection") {
+  const all = [...fileList];
+  const selected = all.filter(isSupportedFile);
+  const skipped = all.length - selected.length;
   if (!selected.length) {
-    setStatus("Unsupported file type. Use PDF, TXT, or Markdown.", "error");
+    setStatus(
+      sourceLabel === "folder"
+        ? "No supported files found in that folder. Use PDF, DOCX, TXT, or Markdown."
+        : "Unsupported file type. Use PDF, DOCX, TXT, or Markdown.",
+      "error",
+    );
     return;
   }
 
   setBusy(true);
-  setStatus("Preparing embedding model…");
+  setStatus("Preparing the browser embedding model…");
 
   try {
     await embedder.init((msg) => {
-      if (msg.type === "progress" && typeof msg.progress === "number") {
-        setProgress(msg.progress);
-        els.modelStatus.textContent = `Downloading model… ${Math.round(msg.progress * 100)}%`;
-      } else if (msg.message) {
-        els.modelStatus.textContent = msg.message;
-      }
+      if (msg.message) els.modelStatus.textContent = msg.message;
     });
     els.modelStatus.textContent = `Ready · ${embedder.modelId}`;
     setProgress(null);
 
-    for (const file of selected) {
-      setStatus(`Extracting ${file.name}…`);
+    for (let i = 0; i < selected.length; i++) {
+      const file = selected[i];
+      const displayName = displayNameForFile(file);
+
+      setStatus(`Extracting ${displayName}…`);
       const pieces = await extractAndChunk(file);
-
-      // Embed expanded windows (embedText); store/display clean text only.
-      setStatus(`Embedding ${file.name} (${pieces.length} chunks)…`);
-      const embeddings = await embedder.embedMany(
-        pieces.map((p) => p.embedText || p.text),
-        (done, total) => {
-          setProgress(done / total);
-          setStatus(`Embedding ${file.name}… ${done}/${total}`);
-        },
-      );
-
-      const fileId = crypto.randomUUID();
-      const storedFile = {
-        id: fileId,
-        name: file.name,
+      const embedded = [];
+      for (let c = 0; c < pieces.length; c++) {
+        const piece = pieces[c];
+        setStatus(`Embedding ${displayName} (${c + 1}/${pieces.length})…`);
+        const vector = await embedder.embed(piece.embedText || piece.text, {
+          isQuery: false,
+        });
+        embedded.push({ ...piece, embedding: Array.from(vector) });
+        setProgress(
+          (i + (c + 1) / Math.max(pieces.length, 1)) / selected.length,
+        );
+      }
+      setStatus(`Saving ${displayName}…`);
+      await indexFileWithChunks({
+        name: displayName,
         type: file.type || "application/octet-stream",
         size: file.size,
-        chunkCount: pieces.length,
-        createdAt: Date.now(),
-      };
-
-      const storedChunks = pieces.map((piece, i) => ({
-        id: crypto.randomUUID(),
-        fileId,
-        fileName: file.name,
-        index: piece.index,
-        // Clean non-overlapping text for results, neighbors, and the reader.
-        text: piece.text,
-        page: piece.page,
-        embedding: embeddings[i],
-      }));
-
-      await saveFileWithChunks(storedFile, storedChunks);
+        relativePath:
+          "webkitRelativePath" in file && file.webkitRelativePath
+            ? file.webkitRelativePath
+            : displayName,
+        pieces: embedded,
+      });
+      setProgress((i + 1) / selected.length);
     }
 
-    await requestPersistentStorage();
     await refreshFromDb();
     setProgress(null);
     setStatus(
       selected.length === 1
-        ? `Added “${selected[0].name}”. Ready to search.`
-        : `Added ${selected.length} files. Ready to search.`,
+        ? `Added “${displayNameForFile(selected[0])}”. Ready to search${skipped ? ` (${skipped} unsupported skipped).` : "."}`
+        : `Added ${selected.length} files. Ready to search${skipped ? ` (${skipped} unsupported skipped).` : "."}`,
       "ok",
     );
   } catch (err) {
@@ -706,7 +819,26 @@ async function handleFiles(fileList) {
   } finally {
     setBusy(false);
     els.fileInput.value = "";
+    if (els.folderInput) els.folderInput.value = "";
   }
+}
+
+/** Search the library for a chat question and show those passages. */
+async function retrieveForChat(query) {
+  const q = query.trim();
+  if (!q || !chunks.length) return [];
+  await embedder.init((msg) => {
+    if (msg.message) els.modelStatus.textContent = msg.message;
+  });
+  const queryEmbedding = Array.from(await embedder.embed(q, { isQuery: true }));
+  const hits = await searchChunks(q, queryEmbedding, {
+    topK: 8,
+    minScore: 0.12,
+    vectorWeight: 0.5,
+    keywordWeight: 0.5,
+  });
+  renderResults(hits);
+  return hits;
 }
 
 async function handleSearch(query) {
@@ -724,27 +856,10 @@ async function handleSearch(query) {
     await embedder.init((msg) => {
       if (msg.message) els.modelStatus.textContent = msg.message;
     });
-    els.modelStatus.textContent = `Ready · ${embedder.modelId}`;
-
-    // Qwen3: query-side Instruct prefix; document chunks were embedded plain.
-    const queryEmbedding = await embedder.embed(q, { isQuery: true });
-    const compatible = chunks.filter(
-      (c) =>
-        c.embedding &&
-        c.embedding.length > 0 &&
-        c.embedding.length === queryEmbedding.length,
+    const queryEmbedding = Array.from(
+      await embedder.embed(q, { isQuery: true }),
     );
-    const skipped = chunks.length - compatible.length;
-    if (!compatible.length && chunks.length) {
-      setStatus(
-        "Library embeddings don’t match the current model (dimension mismatch). Clear the library and re-upload your documents.",
-        "error",
-      );
-      return;
-    }
-
-    // Hybrid: 50% cosine vector + 50% normalized BM25 keyword score.
-    const hits = hybridSearch(queryEmbedding, q, compatible, {
+    const hits = await searchChunks(q, queryEmbedding, {
       topK: 8,
       minScore: 0.12,
       vectorWeight: 0.5,
@@ -752,13 +867,10 @@ async function handleSearch(query) {
     });
     renderResults(hits);
     const keywordHits = hits.filter((h) => (h.bm25Raw ?? 0) > 0).length;
-    const skipNote = skipped
-      ? ` · skipped ${skipped} old-model chunk${skipped === 1 ? "" : "s"}`
-      : "";
     setStatus(
       hits.length
-        ? `Found ${hits.length} result${hits.length === 1 ? "" : "s"} (${keywordHits} with keyword overlap)${skipNote}.`
-        : `No strong matches.${skipNote}`,
+        ? `Found ${hits.length} result${hits.length === 1 ? "" : "s"} (${keywordHits} with keyword overlap).`
+        : "No strong matches.",
       hits.length ? "ok" : "",
     );
   } catch (err) {
@@ -778,6 +890,32 @@ function hitIdsForFile(fileId) {
 }
 
 function wireEvents() {
+  els.themeToggle?.addEventListener("click", () => {
+    applyTheme(theme === "dark" ? "light" : "dark");
+  });
+
+  els.infoOpenBtn?.addEventListener("click", () => {
+    setInfoModalOpen(true);
+  });
+
+  els.infoCloseBtn?.addEventListener("click", () => {
+    setInfoModalOpen(false);
+  });
+
+  els.infoModal?.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.getAttribute("data-info-close") === "true") {
+      setInfoModalOpen(false);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && els.infoModal && !els.infoModal.hidden) {
+      setInfoModalOpen(false);
+    }
+  });
+
   // Library | Marked pill switcher
   els.viewPills.forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -836,7 +974,18 @@ function wireEvents() {
   });
 
   els.fileInput.addEventListener("change", () => {
-    if (els.fileInput.files?.length) handleFiles(els.fileInput.files);
+    if (els.fileInput.files?.length) handleFiles(els.fileInput.files, "upload");
+  });
+
+  els.indexFolderBtn?.addEventListener("click", () => {
+    if (busy) return;
+    els.folderInput?.click();
+  });
+
+  els.folderInput?.addEventListener("change", () => {
+    if (els.folderInput?.files?.length) {
+      handleFiles(els.folderInput.files, "folder");
+    }
   });
 
   ["dragenter", "dragover"].forEach((type) => {
@@ -855,7 +1004,7 @@ function wireEvents() {
 
   els.dropzone.addEventListener("drop", (e) => {
     const dt = e.dataTransfer;
-    if (dt?.files?.length) handleFiles(dt.files);
+    if (dt?.files?.length) handleFiles(dt.files, "upload");
   });
 
   els.fileList.addEventListener("click", async (e) => {
@@ -901,7 +1050,9 @@ function wireEvents() {
   els.clearAll.addEventListener("click", async () => {
     if (busy || !files.length) return;
     if (
-      !confirm("Delete all documents, embeddings, and marks from this browser?")
+      !confirm(
+        "Delete all documents, embeddings, and marks from local library?",
+      )
     )
       return;
 
@@ -930,7 +1081,7 @@ function wireEvents() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `quokkadoc-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `tulane-quokkadoc-export-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setStatus("Export downloaded.", "ok");
@@ -971,6 +1122,14 @@ function wireEvents() {
     if (await handleMarkClick(target)) {
       e.preventDefault();
       e.stopPropagation();
+      return;
+    }
+
+    const fold = target.closest("[data-fold-result]");
+    if (fold instanceof HTMLElement) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleResultFold(fold);
       return;
     }
 
@@ -1023,12 +1182,16 @@ function wireEvents() {
 }
 
 async function boot() {
+  applyTheme(getInitialTheme());
+  chat = bindChat({ retrieve: retrieveForChat });
   wireEvents();
   try {
+    const lib = await getLibraryStatus();
+    els.modelStatus.textContent = `Library ready · ${lib.modelId}`;
     await refreshFromDb();
     if (files.length) {
       setStatus(
-        `${files.length} file${files.length === 1 ? "" : "s"} in this browser.`,
+        `${files.length} file${files.length === 1 ? "" : "s"} in local library.`,
         "ok",
       );
     } else {
@@ -1036,25 +1199,12 @@ async function boot() {
     }
   } catch (err) {
     console.error(err);
-    setStatus("Could not open local storage.", "error");
+    setStatus(
+      err instanceof Error ? err.message : "Could not open the library.",
+      "error",
+    );
+    els.modelStatus.textContent = "Library unavailable";
   }
-
-  embedder
-    .init((msg) => {
-      if (msg.type === "progress" && typeof msg.progress === "number") {
-        els.modelStatus.textContent = `Downloading model… ${Math.round(msg.progress * 100)}%`;
-      } else if (msg.message) {
-        els.modelStatus.textContent = msg.message;
-      }
-    })
-    .then(() => {
-      els.modelStatus.textContent = `Ready · ${embedder.modelId}`;
-    })
-    .catch((err) => {
-      console.warn("Background model load failed:", err);
-      els.modelStatus.textContent =
-        "Model will load on first upload or search.";
-    });
 }
 
 boot();

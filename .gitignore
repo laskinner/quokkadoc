@@ -1,3 +1,5 @@
+odin-bridge/*.o
+odin-bridge/third_party/sqlite/
 .DS_Store
 .idea/
 .vscode/

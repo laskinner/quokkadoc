@@ -1,5 +1,7 @@
-# Cloudflare Pages — static site (no Functions).
+# Cloudflare Pages. Static files plus functions/auth/xai for Grok sign-in.
 # compatibility_date must not be newer than the installed workerd binary supports.
+# pages deploy reads ./functions from this directory and uploads only the
+# directory argument. Pass a staged copy of the site, not this repo root.
 name = "quokkadoc"
 compatibility_date = "2026-07-29"
 pages_build_output_dir = "."

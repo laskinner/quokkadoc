@@ -7,12 +7,16 @@
   Content-Type: application/wasm
   Cache-Control: public, max-age=31536000, immutable
 
+# Prefer short / revalidate caching so custom domains don't stick on old assets.
+# (Zone cache can still serve old HIT until purged — version query strings help.)
 /js/*
-  Cache-Control: no-cache
+  Cache-Control: public, max-age=0, must-revalidate
 
 /css/*
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 
-# Workers + their imports must not stick on an old embed.worker.js during deploys.
 /workers/*
-  Cache-Control: no-cache
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate

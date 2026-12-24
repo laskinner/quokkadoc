@@ -4,6 +4,7 @@
 
 import { chunkPages, chunkText } from "./chunk.js";
 
+const MAMMOTH_URL = "https://cdn.jsdelivr.net/npm/mammoth@1.8.0/+esm";
 const PDF_JS_URL =
   "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
 const PDF_WORKER_URL =
@@ -55,6 +56,14 @@ async function extractPlainText(file) {
   return file.text();
 }
 
+async function extractDocx(file) {
+  const mammoth = await import(MAMMOTH_URL);
+  const result = await mammoth.extractRawText({
+    arrayBuffer: await file.arrayBuffer(),
+  });
+  return result.value || "";
+}
+
 /**
  * @param {File} file
  * @returns {boolean}
@@ -63,10 +72,13 @@ export function isSupportedFile(file) {
   const name = file.name.toLowerCase();
   return (
     name.endsWith(".pdf") ||
+    name.endsWith(".docx") ||
     name.endsWith(".txt") ||
     name.endsWith(".md") ||
     name.endsWith(".markdown") ||
     file.type === "application/pdf" ||
+    file.type ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
     file.type.startsWith("text/")
   );
 }
@@ -78,6 +90,17 @@ export function isSupportedFile(file) {
 export async function extractAndChunk(file) {
   const name = file.name.toLowerCase();
   const isPdf = name.endsWith(".pdf") || file.type === "application/pdf";
+
+  if (name.endsWith(".docx")) {
+    const text = await extractDocx(file);
+    if (!text.trim()) throw new Error("No text found in this document.");
+    return chunkText(text).map((piece, index) => ({
+      text: piece.text,
+      embedText: piece.embedText,
+      page: null,
+      index,
+    }));
+  }
 
   if (isPdf) {
     const pages = await extractPdfPages(file);
