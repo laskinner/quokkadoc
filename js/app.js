@@ -308,10 +308,14 @@ function renderDocumentReader(fileChunks, activeChunkId) {
     .map((chunk) => {
       const active = chunk.id === activeChunkId ? " active" : "";
       const page = chunk.page != null ? ` · p.${chunk.page}` : "";
+      const cite = citationForChunk(chunk.id);
+      const label = cite
+        ? `${citeBadge(cite)} Chunk ${chunk.index + 1}${page}`
+        : `Chunk ${chunk.index + 1}${page}`;
       return `
         <article class="doc-chunk${active}" id="doc-chunk-${escapeHtml(chunk.id)}" data-chunk-id="${escapeHtml(chunk.id)}">
           ${pageMarkHtml(chunk.id)}
-          <span class="chunk-label">Chunk ${chunk.index + 1}${page}</span>
+          <span class="chunk-label">${label}</span>
           <p class="chunk-text">${escapeHtml(chunk.text)}</p>
         </article>`;
     })
@@ -397,7 +401,24 @@ function renderFiles() {
 /**
  * @param {import("./search.js").SearchHit} hit
  */
-function renderContextPreview(hit) {
+/**
+ * @param {string} chunkId
+ * @returns {number} 1-based citation, or 0 when this chunk was not sent to chat
+ */
+function citationForChunk(chunkId) {
+  const index = lastHits.findIndex((hit) => hit.chunkId === chunkId);
+  return index >= 0 ? index + 1 : 0;
+}
+
+function citeBadge(number) {
+  return `<span class="cite-num" title="Citation [${number}]">[${number}]</span>`;
+}
+
+/**
+ * @param {import("./search.js").SearchHit} hit
+ * @param {number} cite 1-based passage number sent to chat
+ */
+function renderContextPreview(hit, cite) {
   const fileChunks = chunksForFile(chunks, hit.fileId);
   const { before, center, after } = contextWindow(
     fileChunks,
@@ -431,10 +452,13 @@ function renderContextPreview(hit) {
     .map(({ chunk, isMatch }) => {
       const page = chunk.page != null ? ` · p.${chunk.page}` : "";
       const cls = isMatch ? "context-chunk is-match" : "context-chunk";
+      const label = isMatch
+        ? `${citeBadge(cite)} Match · Chunk ${chunk.index + 1}${page}`
+        : `Chunk ${chunk.index + 1}${page}`;
       return `
         <div class="${cls}" data-open-chunk="${escapeHtml(chunk.id)}" data-file-id="${escapeHtml(hit.fileId)}">
           ${pageMarkHtml(chunk.id)}
-          <span class="chunk-label">${isMatch ? "Match · " : ""}Chunk ${chunk.index + 1}${page}</span>
+          <span class="chunk-label">${label}</span>
           <span class="chunk-text">${escapeHtml(chunk.text)}</span>
         </div>`;
     })
@@ -694,7 +718,7 @@ function renderResults(hits) {
           <button type="button" class="chunk-fold" data-fold-result="${escapeHtml(key)}" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${collapsed ? "Expand passage" : "Collapse passage"}">
             <span class="chunk-fold-icon" aria-hidden="true"></span>
           </button>
-          <div class="result-source">${escapeHtml(hit.fileName)}</div>
+          <div class="result-source">${citeBadge(i + 1)} ${escapeHtml(hit.fileName)}</div>
           <div class="result-score" title="0.5 × vector + 0.5 × BM25">${(hit.score * 100).toFixed(1)}% hybrid</div>
           <p class="result-snippet">${escapeHtml(short)}</p>
           <div class="result-actions">
@@ -704,7 +728,7 @@ function renderResults(hits) {
           </div>
         </div>
         <div class="context-block">
-          ${renderContextPreview(hit)}
+          ${renderContextPreview(hit, i + 1)}
         </div>
         <p class="result-meta">
           Chunk ${hit.index + 1} of ${total}
