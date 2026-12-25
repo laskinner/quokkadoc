@@ -2,7 +2,7 @@
  * Library API. Documents and vectors live in the Odin SQLite engine.
  */
 
-import { engineExec } from "./engine.js";
+import { engineExec } from "./engine.js?v=20261225a";
 
 /**
  * @typedef {object} StoredFile
