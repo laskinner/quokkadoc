@@ -4,7 +4,7 @@ Upload documents. Search by meaning. Ask Gemini or xAI about the passages you ju
 
 Everything except that chat call stays in the browser. There is no account and no server. The library is an Odin program compiled to WebAssembly, with SQLite inside the module. Embeddings are BGE-small, running in a Web Worker. The SQLite snapshot is stored in IndexedDB.
 
-**https://quokkadoc.com** is the public site. This tree is the app that replaces it. Deploy when you are ready. This change is not deployed yet.
+**https://quokkadoc.com** serves this tree.
 
 ## What it does
 
